@@ -220,7 +220,7 @@ h.run_test("Files list keymaps have desc fields", function()
   config.reset()
   config.apply_keymaps(bufnr, "files", {
     open    = { { "n", function() end, "Open diff" } },
-    refresh = { { "n", function() end, "Refresh threads" } },
+    update  = { { "n", function() end, "Pull new commits and refresh" } },
   })
 
   local maps = vim.api.nvim_buf_get_keymap(bufnr, "n")
@@ -230,7 +230,7 @@ h.run_test("Files list keymaps have desc fields", function()
     if m.lhs == "R" then r_desc = m.desc end
   end
   h.assert_equal("Open diff", cr_desc)
-  h.assert_equal("Refresh threads", r_desc)
+  h.assert_equal("Pull new commits and refresh", r_desc)
 
   vim.cmd("bwipeout! " .. bufnr)
 end)

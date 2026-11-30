@@ -433,26 +433,40 @@ local syntax_map = {
   mm = "objcpp",
 }
 
+local function jump_to_file_with_thread(find)
+  local review = require("gh_review.review")
+  local path = find(review)
+  if path then
+    review.open_file(path)
+  else
+    print("No other file with unresolved threads")
+  end
+end
+
 -- Action declaration for diff buffers. `comment` and `suggestion` each own a
 -- normal-mode and a visual-mode mapping with different handlers. M.goto_file,
 -- M.toggle_viewed and M.close_diff are referenced through closures because
 -- they are defined further down the module.
 local ACTIONS = {
-  thread_open   = { { "n", open_thread_at_cursor,       "Open review thread" } },
-  comment       = { { "n", create_comment_at_cursor,    "New comment" },
-                    { "x", create_comment_visual,       "New comment (range)" } },
-  suggestion    = { { "n", create_suggestion_at_cursor, "New suggestion" },
-                    { "x", create_suggestion_visual,    "New suggestion (range)" } },
-  next_thread   = { { "n", jump_to_next_thread,         "Next review thread" } },
-  prev_thread   = { { "n", jump_to_prev_thread,         "Previous review thread" } },
-  preview       = { { "n", preview_thread_at_cursor,    "Preview thread" } },
-  toggle_files  = { { "n", function() require("gh_review.files").toggle() end,
-                      "Toggle files list" } },
-  focus_files   = { { "n", function() require("gh_review.files").focus(state.get_diff_path()) end,
-                      "Show this file in the files list" } },
-  toggle_viewed = { { "n", function() M.toggle_viewed() end, "Toggle file reviewed" } },
-  goto_file     = { { "n", function() M.goto_file() end, "Go to file (checkout only)" } },
-  close         = { { "n", function() M.close_diff() end, "Close diff" } },
+  thread_open      = { { "n", open_thread_at_cursor,       "Open review thread" } },
+  comment          = { { "n", create_comment_at_cursor,    "New comment" },
+                       { "x", create_comment_visual,       "New comment (range)" } },
+  suggestion       = { { "n", create_suggestion_at_cursor, "New suggestion" },
+                       { "x", create_suggestion_visual,    "New suggestion (range)" } },
+  next_thread      = { { "n", jump_to_next_thread,         "Next review thread" } },
+  prev_thread      = { { "n", jump_to_prev_thread,         "Previous review thread" } },
+  next_file_thread = { { "n", function() jump_to_file_with_thread(function(r) return r.next_file_with_thread() end) end,
+                         "Next file with unresolved threads" } },
+  prev_file_thread = { { "n", function() jump_to_file_with_thread(function(r) return r.prev_file_with_thread() end) end,
+                         "Previous file with unresolved threads" } },
+  preview          = { { "n", preview_thread_at_cursor,    "Preview thread" } },
+  toggle_files     = { { "n", function() require("gh_review.explorer").toggle() end,
+                         "Toggle files list" } },
+  focus_files      = { { "n", function() require("gh_review.explorer").focus(state.get_diff_path()) end,
+                         "Show this file in the files list" } },
+  toggle_viewed    = { { "n", function() M.toggle_viewed() end, "Toggle file reviewed" } },
+  goto_file        = { { "n", function() M.goto_file() end, "Go to file (checkout only)" } },
+  close            = { { "n", function() M.close_diff() end, "Close diff" } },
 }
 
 local function setup_diff_buffer(bufnr, name, path, content, real_file)
@@ -537,6 +551,9 @@ end
 -- Window holding the head pane, so a jump that lands a changed file there can be
 -- routed back into the diff (see M.follow_jumps).
 local right_winid = -1
+
+-- Called once the diff requested last is on screen. A newer open replaces it.
+local pending_on_shown = nil
 
 local function show_diff(path, left_content, right_content, cursor)
   local left_name = "gh-review://LEFT/" .. path
@@ -648,6 +665,12 @@ local function show_diff(path, left_content, right_content, cursor)
     reveal_cursor()
   else
     vim.cmd("normal! gg")
+  end
+
+  if pending_on_shown and pending_on_shown.path == path then
+    local fn = pending_on_shown.fn
+    pending_on_shown = nil
+    fn()
   end
 
   -- Workaround: Neovim fails to render syntax concealing when
@@ -781,8 +804,12 @@ local function fetch_contents(base_oid, head_oid, path, cursor)
 end
 
 -- opts.cursor: { line, col } to land on in the head pane instead of the top.
+-- opts.on_shown: called once this diff is on screen.
 function M.open(path, opts)
+  opts = opts or {}
   state.set_diff_path(path)
+  pending_on_shown = opts.on_shown and { path = path, fn = opts.on_shown } or nil
+  require("gh_review.explorer").reveal(path)
 
   local base_oid = state.get_merge_base_oid()
   if base_oid == "" then
@@ -790,7 +817,7 @@ function M.open(path, opts)
   end
   local head_oid = state.get_head_oid()
 
-  fetch_contents(base_oid, head_oid, path, opts and opts.cursor)
+  fetch_contents(base_oid, head_oid, path, opts.cursor)
 end
 
 -- Repo-relative path of a buffer's file, or nil when it lies outside the repo.

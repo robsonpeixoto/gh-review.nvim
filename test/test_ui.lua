@@ -248,17 +248,19 @@ h.run_test("Files list: toggle marks file viewed and persists on success", funct
   state.set_pr(fixtures.mock_pr_data())
   state.set_threads(fixtures.mock_thread_nodes())
   state.set_repo_info("test-owner", "test-repo")
+  require("gh_review.explorer").start()
   files.open()
 
   local captured = toggle_file_row(4, { result = { data = { markFileAsViewed = { pullRequest = { id = "PR_abc123" } } } } })
 
-  h.assert_equal("src/new_file.ts", captured.vars.path, "mutation sent for the file under cursor")
+  h.assert_equal("src/new_file.ts", captured.vars.path0, "mutation sent for the file under cursor")
   h.assert_equal("PR_abc123", captured.vars.pullRequestId, "mutation includes PR id")
   h.assert_true(state.is_file_checked("src/new_file.ts"), "file stays checked after successful mutation")
 
   local lines = vim.api.nvim_buf_get_lines(state.get_files_bufnr(), 0, -1, false)
-  h.assert_match("^%[x%]", lines[4], "checkbox shows checked after success")
-  h.assert_match("^%[ %]", lines[5], "other files stay unchecked")
+  local icons = require("gh_review.icons")
+  h.assert_true(vim.startswith(lines[4], icons.get("viewed")), "viewed icon after success")
+  h.assert_true(vim.startswith(lines[5], icons.get("unviewed")), "other files stay unviewed")
 
   files.close()
 end)
@@ -268,13 +270,15 @@ h.run_test("Files list: toggle reverts optimistic state on failure", function()
   state.set_pr(fixtures.mock_pr_data())
   state.set_threads(fixtures.mock_thread_nodes())
   state.set_repo_info("test-owner", "test-repo")
+  require("gh_review.explorer").start()
   files.open()
 
   toggle_file_row(4, { result = nil, err = "GraphQL error: boom" })
 
   h.assert_false(state.is_file_checked("src/new_file.ts"), "failed mutation reverts to unchecked")
   local lines = vim.api.nvim_buf_get_lines(state.get_files_bufnr(), 0, -1, false)
-  h.assert_match("^%[ %]", lines[4], "checkbox shows unchecked after failure")
+  h.assert_true(vim.startswith(lines[4], require("gh_review.icons").get("unviewed")),
+    "unviewed icon after failure")
 
   files.close()
 end)
@@ -284,6 +288,7 @@ h.run_test("Files list: stale in-flight failure does not clobber newer toggle", 
   state.set_pr(fixtures.mock_pr_data())
   state.set_threads(fixtures.mock_thread_nodes())
   state.set_repo_info("test-owner", "test-repo")
+  require("gh_review.explorer").start()
   files.open()
 
   -- Leave the first toggle's request in flight, then toggle again before it
@@ -332,7 +337,7 @@ h.run_test("Files list: keymaps honour configuration", function()
   if stale ~= -1 then vim.cmd("silent! bwipeout! " .. stale) end
 
   config.reset()
-  config.setup({ keymaps = { files = { toggle_viewed = "v", refresh = false } } })
+  config.setup({ keymaps = { files = { toggle_viewed = "v", update = false } } })
 
   state.reset()
   state.set_pr(fixtures.mock_pr_data())
@@ -349,7 +354,7 @@ h.run_test("Files list: keymaps honour configuration", function()
 
   h.assert_true(mapped("n", "v") ~= nil, "toggle_viewed remapped to v")
   h.assert_true(mapped("n", " ") == nil, "default <Space> no longer mapped")
-  h.assert_true(mapped("n", "R") == nil, "refresh disabled")
+  h.assert_true(mapped("n", "R") == nil, "update disabled")
   h.assert_true(mapped("n", "q") ~= nil, "untouched default still mapped")
 
   files.close()
@@ -385,6 +390,7 @@ h.run_test("Diff: toggle_viewed marks the diffed file and rerenders the list", f
   state.set_pr(fixtures.mock_pr_data())
   state.set_threads(fixtures.mock_thread_nodes())
   state.set_repo_info("test-owner", "test-repo")
+  require("gh_review.explorer").start()
   files.open()
   vim.cmd("wincmd k")
   state.set_diff_path("src/existing.ts")
@@ -394,17 +400,42 @@ h.run_test("Diff: toggle_viewed marks the diffed file and rerenders the list", f
   local captured
   api.graphql = function(_, vars, callback)
     captured = vars
-    callback({ data = { markFileAsViewed = { pullRequest = { id = "PR_abc123" } } } })
+    callback({ data = { f0 = { clientMutationId = nil } } })
   end
   require("gh_review.diff").toggle_viewed()
   api.graphql = original
 
-  h.assert_equal("src/existing.ts", captured.path, "mutation sent for the diffed file")
+  h.assert_equal("src/existing.ts", captured.path0, "mutation sent for the diffed file")
   h.assert_true(state.is_file_checked("src/existing.ts"), "diffed file checked")
   local lines = vim.api.nvim_buf_get_lines(state.get_files_bufnr(), 0, -1, false)
-  h.assert_match("^%[x%]", lines[5], "files list shows the file checked")
+  h.assert_true(vim.startswith(lines[5], require("gh_review.icons").get("viewed")),
+    "files list shows the file viewed")
 
   files.close()
+end)
+
+h.run_test("Files list: shows dismissed and sync state icons", function()
+  local config = require("gh_review.config")
+  config.reset()
+  config.setup({ icons = { behind = "!", unviewed = "U", viewed = "V", dismissed = "D", sync_remote = "S", sync_local = "L", thread = "#" } })
+  state.reset()
+  local data = fixtures.mock_pr_data()
+  data.data.repository.pullRequest.files.nodes[1].viewerViewedState = "DISMISSED"
+  data.data.repository.pullRequest.files.nodes[2].viewerViewedState = "VIEWED"
+  state.set_pr(data)
+  state.set_threads(fixtures.mock_thread_nodes())
+  state.set_repo_info("test-owner", "test-repo")
+  state.set_remote_changed({ "src/new_file.ts" })
+  state.set_local_changed({ "src/old_file.ts" })
+  files.open()
+
+  local lines = vim.api.nvim_buf_get_lines(state.get_files_bufnr(), 0, -1, false)
+  h.assert_match("^D S %+50", lines[4])
+  h.assert_match("^V   %+10", lines[5])
+  h.assert_match("^U L %+0", lines[6])
+
+  files.close()
+  config.reset()
 end)
 
 h.write_results("/tmp/gh_review_test_ui.txt")

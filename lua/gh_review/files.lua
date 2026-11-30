@@ -4,6 +4,7 @@ local state = require("gh_review.state")
 local config = require("gh_review.config")
 local win = require("gh_review.win")
 local branch = require("gh_review.branch")
+local icons = require("gh_review.icons")
 
 local M = {}
 
@@ -17,6 +18,11 @@ local function change_type_to_flag(change_type)
   end
   return "M"
 end
+
+local NS = vim.api.nvim_create_namespace("gh_review_files")
+
+local VIEWED_HL = { unviewed = "Comment", viewed = "DiagnosticOk", dismissed = "DiagnosticWarn" }
+local SYNC_HL = { remote = "DiagnosticInfo", ["local"] = "DiagnosticError" }
 
 local function render()
   local files = state.get_changed_files()
@@ -34,27 +40,36 @@ local function render()
   lines[#lines + 1] = files_line
   lines[#lines + 1] = ""
 
-  for _, f in ipairs(files) do
-    local flag = change_type_to_flag(state.get(f, "changeType", "MODIFIED"))
-    local additions = state.get(f, "additions", 0)
-    local deletions = state.get(f, "deletions", 0)
-    local path = state.get(f, "path", "")
-
-    local file_threads = state.get_threads_for_file(path)
-    local thread_count = #file_threads
+  local marks = {}
+  for _, f in ipairs(require("gh_review.review").files()) do
     local thread_info = ""
-    if thread_count > 0 then
-      thread_info = string.format("  [%d thread%s]", thread_count, thread_count > 1 and "s" or "")
+    if f.threads.total > 0 then
+      thread_info = string.format("  [%d thread%s]", f.threads.total, f.threads.total > 1 and "s" or "")
     end
 
-    local checkbox = state.is_file_checked(path) and "[x]" or "[ ]"
-    lines[#lines + 1] = string.format("%s +%-4d -%-4d %s  %s%s", checkbox, additions, deletions, flag, path, thread_info)
+    local viewed_icon = icons.get(f.viewed)
+    local sync_icon = f.sync == "ok" and " " or icons.get("sync_" .. f.sync)
+    marks[#lines] = {
+      { 0, #viewed_icon, VIEWED_HL[f.viewed] },
+      { #viewed_icon + 1, #viewed_icon + 1 + #sync_icon, SYNC_HL[f.sync] },
+    }
+    lines[#lines + 1] = string.format("%s %s +%-4d -%-4d %s  %s%s", viewed_icon, sync_icon,
+      f.additions, f.deletions, change_type_to_flag(f.change_type), f.path, thread_info)
   end
 
   local bufnr = state.get_files_bufnr()
   vim.bo[bufnr].modifiable = true
   vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
   vim.bo[bufnr].modifiable = false
+
+  vim.api.nvim_buf_clear_namespace(bufnr, NS, 0, -1)
+  for row, ranges in pairs(marks) do
+    for _, r in ipairs(ranges) do
+      if r[3] then
+        vim.api.nvim_buf_set_extmark(bufnr, NS, row, r[1], { end_col = r[2], hl_group = r[3] })
+      end
+    end
+  end
 
   local winid = vim.fn.bufwinid(bufnr)
   if winid ~= -1 then
@@ -76,31 +91,11 @@ local function path_under_cursor()
 end
 
 -- Flip a file's reviewed state and sync it to GitHub as "Viewed". Shared by
--- the files list and the diff view.
+-- the files list and the diff view. Returns whether the file is now viewed.
 function M.toggle_viewed(path)
-  -- Optimistically flip locally (M.rerender keeps the cursor in place), then
-  -- sync the "Viewed" state to GitHub.
-  local checked = not state.is_file_checked(path)
-  state.set_file_checked(path, checked)
-  M.rerender()
-
-  local api = require("gh_review.api")
-  local graphql = require("gh_review.graphql")
-  local mutation = checked and graphql.MUTATION_MARK_FILE_VIEWED or graphql.MUTATION_UNMARK_FILE_VIEWED
-  local vars = { pullRequestId = state.get_pr_id(), path = path }
-  api.graphql(mutation, vars, function(result, err)
-    local data = ((result or {}).data) or {}
-    local ok = not err and (data.markFileAsViewed or data.unmarkFileAsViewed)
-    if not ok then
-      -- Revert, unless the user re-toggled this file while the request was in
-      -- flight (which would make this a stale response we'd be clobbering).
-      if state.is_file_checked(path) == checked then
-        state.set_file_checked(path, not checked)
-        M.rerender()
-      end
-    end
-  end)
-  return checked
+  local viewed = not state.is_file_checked(path)
+  require("gh_review.review").set_viewed({ path }, viewed)
+  return viewed
 end
 
 local function toggle_checked_under_cursor()
@@ -113,17 +108,14 @@ local function open_file_under_cursor()
   if path then require("gh_review.diff").open(path) end
 end
 
-local function refresh_and_render()
-  require("gh_review").refresh_threads()
-end
-
 -- Action declaration for the files list. Drives both keymap application and
 -- the README/help mapping tables. M.close is referenced through a closure
 -- because it is defined further down the module.
 local ACTIONS = {
   open          = { { "n", open_file_under_cursor,      "Open diff" } },
   toggle_viewed = { { "n", toggle_checked_under_cursor, "Toggle file reviewed" } },
-  refresh       = { { "n", refresh_and_render,          "Refresh threads" } },
+  update        = { { "n", function() require("gh_review.review").update() end,
+                    "Pull new commits and refresh" } },
   toggle_files  = { { "n", function() M.close() end,    "Close files list" } },
   close         = { { "n", function() M.close() end,    "Close files list" } },
 }
@@ -228,6 +220,24 @@ function M.rerender()
       vim.fn.win_gotoid(winid)
       render()
       vim.fn.win_gotoid(save_winid)
+    end
+  end
+end
+
+-- gh_review.FileExplorerAdapter methods, so this list is the builtin adapter.
+M.refresh = function() M.rerender() end
+
+function M.is_open()
+  local bufnr = state.get_files_bufnr()
+  return bufnr ~= -1 and vim.fn.bufexists(bufnr) == 1 and vim.fn.bufwinid(bufnr) ~= -1
+end
+
+function M.reveal(path)
+  if not M.is_open() then return end
+  for i, f in ipairs(state.get_changed_files()) do
+    if f.path == path then
+      vim.api.nvim_win_set_cursor(vim.fn.bufwinid(state.get_files_bufnr()), { i + 3, 0 })
+      return
     end
   end
 end

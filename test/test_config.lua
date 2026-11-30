@@ -109,7 +109,7 @@ h.run_test("Config: bad value type warns and leaves config unchanged", function(
 end)
 
 h.run_test("Config: icons accept a set name or a full map", function()
-  for _, option in ipairs({ "ascii", "nerdicons", { behind = "!" } }) do
+  for _, option in ipairs({ "ascii", "nerdicons", { behind = "!", unviewed = "-", viewed = "x", dismissed = "~", sync_remote = "v", sync_local = "*", thread = "#" } }) do
     config.reset()
     local msgs = capture_notify(function() config.setup({ icons = option }) end)
     h.assert_equal(0, #msgs, "no validation warnings for " .. vim.inspect(option))
@@ -119,7 +119,7 @@ h.run_test("Config: icons accept a set name or a full map", function()
 end)
 
 h.run_test("Config: icons reject a bad set, a partial map, or a bad value", function()
-  for _, option in ipairs({ "emoji", 1, {}, { behind = 1 }, { behind = "!", ahead = "x" } }) do
+  for _, option in ipairs({ "emoji", 1, {}, { behind = "!" }, { viewed = "[x]" } }) do
     config.reset()
     local msgs = capture_notify(function() config.setup({ icons = option }) end)
     h.assert_true(#msgs > 0, "should warn for " .. vim.inspect(option))
@@ -337,6 +337,76 @@ h.run_test("Folds: diffthis forces foldmethod, so foldenable is the real lever",
   vim.cmd("tabclose!")
 
   config.reset()
+end)
+
+h.run_test("Config: file_explorer defaults to builtin", function()
+  config.reset()
+  h.assert_equal("builtin", config.options.file_explorer)
+end)
+
+h.run_test("Config: file_explorer accepts a builder function", function()
+  config.reset()
+  local builder = function() return {} end
+  local msgs = capture_notify(function() config.setup({ file_explorer = builder }) end)
+  h.assert_equal(0, #msgs, "no validation warnings")
+  h.assert_equal(builder, config.options.file_explorer)
+  config.reset()
+end)
+
+h.run_test("Config: unknown file_explorer string warns and keeps builtin", function()
+  config.reset()
+  local msgs = capture_notify(function() config.setup({ file_explorer = "snacks" }) end)
+  h.assert_equal(1, #msgs)
+  h.assert_match("file_explorer", msgs[1])
+  h.assert_equal("builtin", config.options.file_explorer)
+end)
+
+h.run_test("Config: poll defaults to every 300 seconds", function()
+  config.reset()
+  h.assert_true(config.options.poll.enabled)
+  h.assert_equal(300, config.options.poll.interval)
+end)
+
+h.run_test("Config: poll = false normalizes to enabled = false", function()
+  config.reset()
+  config.setup({ poll = false })
+  h.assert_false(config.options.poll.enabled)
+  h.assert_equal(300, config.options.poll.interval)
+  config.reset()
+end)
+
+h.run_test("Config: poll interval below 30 seconds is rejected", function()
+  config.reset()
+  local msgs = capture_notify(function() config.setup({ poll = { interval = 10 } }) end)
+  h.assert_equal(1, #msgs)
+  h.assert_match("poll.interval", msgs[1])
+  h.assert_equal(300, config.options.poll.interval)
+end)
+
+h.run_test("Config: unknown icon name warns", function()
+  config.reset()
+  local option = vim.deepcopy(require("gh_review.icons").SETS.ascii)
+  option.bogus = "x"
+  local msgs = capture_notify(function() config.setup({ icons = option }) end)
+  h.assert_equal(1, #msgs)
+  h.assert_match("bogus", msgs[1])
+end)
+
+h.run_test("Config: files.refresh is a deprecated alias for files.update", function()
+  config.reset()
+  local msgs = capture_notify(function() config.setup({ keymaps = { files = { refresh = "U" } } }) end)
+  h.assert_equal(1, #msgs, "one deprecation warning")
+  h.assert_match("deprecated", msgs[1])
+  h.assert_equal("U", config.options.keymaps.files.update)
+  h.assert_equal(nil, config.options.keymaps.files.refresh)
+  config.reset()
+end)
+
+h.run_test("Config: diff surface has next/prev file-with-thread keys", function()
+  config.reset()
+  h.assert_equal("]T", config.options.keymaps.diff.next_file_thread)
+  h.assert_equal("[T", config.options.keymaps.diff.prev_file_thread)
+  h.assert_equal("R", config.options.keymaps.files.update)
 end)
 
 h.write_results("/tmp/gh_review_test_config.txt")

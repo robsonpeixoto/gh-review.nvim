@@ -43,7 +43,8 @@ git clone https://github.com/gh-tui-tools/gh-review.nvim.git
 ```
 
 No `setup()` call is required — commands register automatically. Call `setup()`
-only if you want to customize keymaps, folding, or icons.
+only if you want to customize keymaps, folding, polling, icons, or the file
+explorer.
 
 ## Configuration
 
@@ -53,24 +54,28 @@ only if you want to customize keymaps, folding, or icons.
 require("gh_review").setup({
   fold = { enabled = true, level = 0 },
   icons = nil,  -- "ascii", "nerdicons", or a map of every icon
+  file_explorer = "builtin",
+  poll = { enabled = true, interval = 300 },
   keymaps = {
     diff = {
-      thread_open   = "gt",
-      comment       = "gc",
-      suggestion    = "gs",
-      next_thread   = "]t",
-      prev_thread   = "[t",
-      preview       = "K",
-      toggle_files  = "gf",
-      focus_files   = "gl",
-      toggle_viewed = "gV",
-      goto_file     = "gF",
-      close         = "q",
+      thread_open      = "gt",
+      comment          = "gc",
+      suggestion       = "gs",
+      next_thread      = "]t",
+      prev_thread      = "[t",
+      next_file_thread = "]T",
+      prev_file_thread = "[T",
+      preview          = "K",
+      toggle_files     = "gf",
+      focus_files      = "gl",
+      toggle_viewed    = "gV",
+      goto_file        = "gF",
+      close            = "q",
     },
     files = {
       open          = "<CR>",
       toggle_viewed = "<Space>",
-      refresh       = "R",
+      update        = "R",
       toggle_files  = "gf",
       close         = "q",
     },
@@ -108,6 +113,86 @@ so a typo fails loudly rather than half-applying.
 The reply hint in the thread buffer names whichever keys you configured, and
 omits any action you disabled.
 
+`keymaps.files.refresh` is the old name of `keymaps.files.update`. It still
+works, with a deprecation warning.
+
+### File state
+
+Each changed file has two states, shown by an icon each (Nerd Font glyphs
+below; see [Icons](#icons) for the ASCII set):
+
+| `viewed` | Meaning |
+|----------|---------|
+| `unviewed` 󰄱 | Not marked as viewed. |
+| `viewed` 󰄲 | Marked as viewed. |
+| `dismissed` 󰡖 | Marked as viewed, then a later push changed it. GitHub dropped the mark. |
+
+| `sync` | Meaning |
+|--------|---------|
+| `ok` | No icon. The file matches the head the review loaded. |
+| `remote` 󰅢 | The PR has new commits that change the file. Press `R` to pull them. |
+| `local` 󰏫 | Your working tree differs from the loaded head: an edit, or a `git pull` outside the plugin. Checkout workflow only. |
+
+`viewed` and `remote` come from GitHub; `local` comes from `git diff`. The
+plugin checks the working tree when the review loads, after `R`, and on
+`BufWritePost`, `FocusGained` and `TermClose`. It polls GitHub every
+`poll.interval` seconds while Neovim has focus: new threads and viewed states
+show at once, and new commits mark files `remote` without touching your
+working tree.
+
+`R` pulls the new commits (`git pull --rebase --autostash` of the head branch
+from the head repo’s remote, or of `pull/<N>/head` from the base remote when
+no remote points at the head repo), refetches the PR, moves the review to the new head and reloads
+the open diff. Without a checkout it only refetches. If the pull fails, the
+review stays on the old head.
+
+### Polling
+
+| Value | Effect |
+|-------|--------|
+| `poll = { enabled = true, interval = 300 }` | Default. Check GitHub every 5 minutes. |
+| `poll = { interval = 60 }` | Check every minute. The minimum is 30 seconds. |
+| `poll = false` | Never poll. `R` still refetches. |
+
+### File explorer
+
+`file_explorer` picks the changed-files view: `"builtin"` (the default bottom
+split) or a function that builds a *file explorer adapter*. The function runs
+once per review, after the PR loads, and receives the review API:
+
+```lua
+require("gh_review").setup({
+  file_explorer = function(review)
+    return {
+      open    = function() ... end,
+      close   = function() ... end,
+      toggle  = function() ... end,
+      refresh = function() ... end,   -- files, states or threads changed
+      reveal  = function(path) ... end, -- optional: the diff now shows `path`
+      is_open = function() ... end,     -- optional
+    }
+  end,
+})
+```
+
+The adapter acts on the review only through `review`
+(`require("gh_review.review")`), which keeps the review consistent:
+
+| Function | Does |
+|----------|------|
+| `files()` | The changed files in PR order: `{ path, change_type, additions, deletions, viewed, sync, threads = { total, unresolved } }` |
+| `current_file()` | The path in the diff, or `nil` |
+| `pr()` | `{ number, title, url, owner, name }` |
+| `open_file(path, { win = winid, on_open = fn })` | Open the diff for `path` in window `win` (default: the current window); `on_open` runs once it is on screen |
+| `set_viewed(paths, viewed)` | Mark files viewed or not, in one request; shown at once, restored if it fails |
+| `next_file_with_thread(from?)` / `prev_file_with_thread(from?)` | The next or previous other file with an unresolved thread, wrapping around |
+| `refresh()` | Refetch the PR from GitHub |
+| `update()` | Pull new commits, then refetch (what `R` does) |
+
+Every function does nothing, and returns `nil` or `{}`, while no review is
+open. If the builder fails, or the adapter lacks `open`, `close`, `toggle` or
+`refresh`, the plugin warns and uses the built-in list.
+
 ### Folding
 
 | Value | Effect |
@@ -131,10 +216,19 @@ that defines every icon:
 | Icon | Meaning | `"ascii"` | `"nerdicons"` |
 |------|---------|-----------|---------------|
 | `behind` | The local branch lacks the PR’s newest commits | `!` | U+F071 (`nf-fa-warning`) |
+| `unviewed` | The file is not marked as viewed | `-` | U+F0131 (`nf-md-checkbox_blank_outline`) |
+| `viewed` | The file is marked as viewed | `x` | U+F0132 (`nf-md-checkbox_marked`) |
+| `dismissed` | A push after the viewed mark changed the file | `~` | U+F0856 (`nf-md-checkbox_intermediate`) |
+| `sync_remote` | The PR has new commits that change the file | `v` | U+F0162 (`nf-md-cloud_download`) |
+| `sync_local` | The working tree differs from the loaded head | `*` | U+F03EB (`nf-md-pencil`) |
+| `thread` | A review thread | `#` | U+F0182 (`nf-md-comment_outline`) |
 
 ```lua
 icons = "nerdicons",
-icons = { behind = "⚠" },  -- any string; "" drops the icon
+icons = {                  -- any string; "" drops the icon
+  behind = "⚠", unviewed = "[ ]", viewed = "[x]", dismissed = "[~]",
+  sync_remote = "v", sync_local = "*", thread = "#",
+},
 ```
 
 A map missing an icon is rejected, so no icon is left blank by mistake.
@@ -210,7 +304,7 @@ gF                      Jump to the file with LSP (checkout only)
 |-----------|--------------------------------------------|
 | `<CR>`    | Open the file’s side-by-side diff          |
 | `<Space>` | Toggle the file’s reviewed state           |
-| `R`       | Refresh review threads from GitHub         |
+| `R`       | Pull new commits and refresh from GitHub   |
 | `gf`      | Close the files list                       |
 | `q`       | Close the files list                       |
 
@@ -223,6 +317,8 @@ gF                      Jump to the file with LSP (checkout only)
 | `gs`  | Create a suggestion (right buffer only, visual: range)|
 | `]t`  | Jump to the next review thread                        |
 | `[t`  | Jump to the previous review thread                    |
+| `]T`  | Open the next file with unresolved threads            |
+| `[T`  | Open the previous file with unresolved threads        |
 | `K`   | Preview the thread at cursor (floating window)        |
 | `gf`  | Toggle the files list                                 |
 | `gl`  | Go to the files list, cursor on the current file      |

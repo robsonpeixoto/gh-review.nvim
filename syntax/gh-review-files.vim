@@ -12,7 +12,7 @@ syntax match ghReviewHeader '\v^https://.*$' contains=ghReviewURL,ghReviewTitle
 syntax match ghReviewBranchBehind '\vLocal branch: \zs.{-}\d+ behind' contained
 syntax match ghReviewFilesChanged '\v^Files changed \(\d+\).*$' contains=ghReviewBranchBehind
 
-" File lines: additions, deletions, change type flag, path, thread count
+" File lines: viewed and sync icons (highlighted by extmarks), additions, deletions, change type flag, path, thread count
 syntax match ghReviewAdditions '\v\+\d+' contained
 syntax match ghReviewDeletions '\v-\d+' contained
 syntax match ghReviewFlagA '\v\s\zsA\ze\s\s' contained
@@ -21,7 +21,7 @@ syntax match ghReviewFlagM '\v\s\zsM\ze\s\s' contained
 syntax match ghReviewFlagR '\v\s\zsR\ze\s\s' contained
 syntax match ghReviewFlagC '\v\s\zsC\ze\s\s' contained
 syntax match ghReviewThreads '\v\[\d+ threads?\]' contained
-syntax match ghReviewFileLine '\v^\[.\] \+.*$' contains=ghReviewAdditions,ghReviewDeletions,ghReviewFlagA,ghReviewFlagD,ghReviewFlagM,ghReviewFlagR,ghReviewFlagC,ghReviewThreads
+syntax match ghReviewFileLine '\v^\S+\s+\S*\s+\+\d+.*$' contains=ghReviewAdditions,ghReviewDeletions,ghReviewFlagA,ghReviewFlagD,ghReviewFlagM,ghReviewFlagR,ghReviewFlagC,ghReviewThreads
 
 highlight default ghReviewURL ctermfg=2 guifg=#98c379 term=underline cterm=underline gui=underline
 highlight default link ghReviewTitle Title

@@ -2,12 +2,27 @@
 
 local M = {}
 
+-- Each sync icon fills one cell, so the blank shown for an in-sync file keeps
+-- the columns aligned.
 M.SETS = {
   ascii = {
-    behind = "!",
+    behind      = "!",
+    unviewed    = "-",
+    viewed      = "x",
+    dismissed   = "~",
+    sync_remote = "v",
+    sync_local  = "*",
+    thread      = "#",
   },
+  -- Written as escapes so no editor mangles them.
   nerdicons = {
-    behind = "\u{f071}", -- nf-fa-warning
+    behind      = "\u{f071}",  -- nf-fa-warning
+    unviewed    = "\u{F0131}", -- nf-md-checkbox_blank_outline
+    viewed      = "\u{F0132}", -- nf-md-checkbox_marked
+    dismissed   = "\u{F0856}", -- nf-md-checkbox_intermediate
+    sync_remote = "\u{F0162}", -- nf-md-cloud_download
+    sync_local  = "\u{F03EB}", -- nf-md-pencil
+    thread      = "\u{F0182}", -- nf-md-comment_outline
   },
 }
 

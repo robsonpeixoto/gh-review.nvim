@@ -23,9 +23,12 @@ h.run_test("Branch status: the icons option picks the warning", function()
   config.setup({ icons = "ascii" })
   h.assert_equal("! 2 behind", branch.describe({ ahead = 0, behind = 2 }))
   vim.g.have_nerd_font = nil
-  config.setup({ icons = { behind = "⚠" } })
+  local map = vim.deepcopy(require("gh_review.icons").SETS.ascii)
+  map.behind = "⚠"
+  config.setup({ icons = map })
   h.assert_equal("⚠ 2 behind", branch.describe({ ahead = 0, behind = 2 }))
-  config.setup({ icons = { behind = "" } })
+  map.behind = ""
+  config.setup({ icons = map })
   h.assert_equal("2 behind", branch.describe({ ahead = 0, behind = 2 }))
   config.reset()
 end)

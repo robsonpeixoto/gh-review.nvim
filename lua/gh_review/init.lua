@@ -3,7 +3,8 @@
 local api_mod = require("gh_review.api")
 local graphql = require("gh_review.graphql")
 local state = require("gh_review.state")
-local files = require("gh_review.files")
+local explorer = require("gh_review.explorer")
+local watch = require("gh_review.watch")
 local diff = require("gh_review.diff")
 local thread = require("gh_review.thread")
 local config = require("gh_review.config")
@@ -22,7 +23,7 @@ local function update_branch_status(oid)
     -- The review may have closed, or moved to another PR, during the fetch.
     if state.get_pr_id() ~= pr_id then return end
     state.set_branch_status(status)
-    files.rerender()
+    explorer.refresh()
     vim.cmd("redrawstatus!")
   end)
 end
@@ -110,6 +111,10 @@ local function fetch_merge_base(callback)
   end)
 end
 
+-- For review.update(), after a pull moves the head.
+M.fetch_merge_base = fetch_merge_base
+M.update_branch_status = update_branch_status
+
 -- Configure the plugin. Entirely optional -- commands register automatically.
 function M.setup(opts)
   config.setup(opts)
@@ -190,7 +195,10 @@ function M.open(pr_number_str)
 
     local function load_ui()
       fetch_merge_base(function()
-        files.open()
+        explorer.start()
+        explorer.open()
+        watch.start()
+        watch.check_local()
         print(string.format("PR #%d loaded: %s", state.get_pr_number(), state.get_pr_title()))
         update_branch_status(state.get_head_oid())
       end)
@@ -243,7 +251,7 @@ end
 
 -- Toggle the files list.
 function M.toggle_files()
-  files.toggle()
+  explorer.toggle()
 end
 
 -- Start a pending review.
@@ -382,7 +390,7 @@ function M.refresh_threads(on_done)
     state.set_threads(thread_nodes)
     state.sync_pending_review(pr)
     diff.refresh_signs()
-    files.rerender()
+    explorer.refresh()
     -- The fresh head, not the one loaded at open, so a push since then shows.
     update_branch_status((pr or {}).headRefOid)
     print("Threads refreshed")
@@ -426,9 +434,10 @@ function M.close()
     end
   end
 
+  step("watch teardown", watch.stop)
   step("thread teardown", thread.close_thread_buffer)
   step("diff teardown", diff.close_diff)
-  step("files list teardown", files.close)
+  step("file explorer teardown", explorer.stop)
 
   -- Wipe any remaining gh-review buffers
   for _, bufinfo in ipairs(vim.fn.getbufinfo()) do
