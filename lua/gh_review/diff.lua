@@ -531,7 +531,11 @@ function M.sync_highlighting(left_bufnr, right_bufnr)
   pcall(vim.treesitter.start, left_bufnr, parser:lang())
 end
 
-local function show_diff(path, left_content, right_content)
+-- Window holding the head pane, so a jump that lands a changed file there can be
+-- routed back into the diff (see M.follow_jumps).
+local right_winid = -1
+
+local function show_diff(path, left_content, right_content, cursor)
   local left_name = "gh-review://LEFT/" .. path
   local right_name = "gh-review://RIGHT/" .. path
 
@@ -624,9 +628,24 @@ local function show_diff(path, left_content, right_content)
   -- Place signs for review threads
   place_signs(path)
 
-  -- Position cursor in the right (head) window at the top
-  vim.fn.win_gotoid(vim.fn.bufwinid(right_bufnr))
-  vim.cmd("normal! gg")
+  right_winid = vim.fn.bufwinid(right_bufnr)
+  if state.is_local_checkout() then
+    M.follow_jumps(right_winid)
+  end
+
+  -- Position cursor in the right (head) window: at the jump target when one
+  -- was given, otherwise at the top.
+  vim.fn.win_gotoid(right_winid)
+  local function reveal_cursor()
+    local line_count = vim.api.nvim_buf_line_count(right_bufnr)
+    vim.api.nvim_win_set_cursor(right_winid, { math.min(cursor[1], line_count), cursor[2] })
+    vim.fn.win_execute(right_winid, "normal! zv")
+  end
+  if cursor then
+    reveal_cursor()
+  else
+    vim.cmd("normal! gg")
+  end
 
   -- Workaround: Neovim fails to render syntax concealing when
   -- foldmethod=diff has closed folds.  Opening all folds, forcing
@@ -649,6 +668,10 @@ local function show_diff(path, left_content, right_content)
       if wid ~= -1 then
         vim.fn.win_execute(wid, "normal! zM")
       end
+    end
+    -- zM folded the jump target away again.
+    if cursor and vim.api.nvim_win_is_valid(right_winid) then
+      reveal_cursor()
     end
   end, 50)
 end
@@ -701,7 +724,7 @@ local function fetch_git_content(ref, path, callback)
   end)
 end
 
-local function fetch_contents(base_oid, head_oid, path)
+local function fetch_contents(base_oid, head_oid, path, cursor)
   -- Determine change type for this file
   local change_type = "MODIFIED"
   for _, f in ipairs(state.get_changed_files()) do
@@ -720,7 +743,7 @@ local function fetch_contents(base_oid, head_oid, path)
     fetches_done = fetches_done + 1
     if fetches_done >= total_fetches then
       vim.schedule(function()
-        show_diff(path, left_content, right_content)
+        show_diff(path, left_content, right_content, cursor)
       end)
     end
   end
@@ -749,12 +772,13 @@ local function fetch_contents(base_oid, head_oid, path)
   -- Check if both were synchronous (ADDED/DELETED)
   if fetches_done >= total_fetches then
     vim.schedule(function()
-      show_diff(path, left_content, right_content)
+      show_diff(path, left_content, right_content, cursor)
     end)
   end
 end
 
-function M.open(path)
+-- opts.cursor: { line, col } to land on in the head pane instead of the top.
+function M.open(path, opts)
   state.set_diff_path(path)
 
   local base_oid = state.get_merge_base_oid()
@@ -763,7 +787,63 @@ function M.open(path)
   end
   local head_oid = state.get_head_oid()
 
-  fetch_contents(base_oid, head_oid, path)
+  fetch_contents(base_oid, head_oid, path, opts and opts.cursor)
+end
+
+-- Repo-relative path of a buffer's file, or nil when it lies outside the repo.
+local function repo_path(bufnr)
+  local name = vim.api.nvim_buf_get_name(bufnr)
+  if name == "" then return nil end
+  local root = vim.fs.root(bufnr, ".git")
+  if not root then return nil end
+  local abs = vim.fs.normalize(vim.fn.fnamemodify(name, ":p"))
+  local prefix = vim.fs.normalize(root) .. "/"
+  if abs:sub(1, #prefix) ~= prefix then return nil end
+  return abs:sub(#prefix + 1)
+end
+
+local function is_changed_file(path)
+  for _, f in ipairs(state.get_changed_files()) do
+    if f.path == path then return true end
+  end
+  return false
+end
+
+-- Route jumps out of the head pane back into the diff. In the checkout
+-- workflow the head pane is the real file with LSP attached, so go-to-definition,
+-- references, <C-o> and the like swap another file into that window and leave
+-- it diffed against the wrong base. When that file is part of the PR, reopen it
+-- as a diff at the position the jump landed on. Other files are left alone.
+function M.follow_jumps(winid)
+  right_winid = winid
+  local group = vim.api.nvim_create_augroup("gh_review_follow_jumps", { clear = true })
+  vim.api.nvim_create_autocmd("BufWinEnter", {
+    group = group,
+    callback = function(args)
+      local win_id = vim.api.nvim_get_current_win()
+      local right = state.get_right_bufnr()
+      if win_id ~= right_winid or right == -1 or args.buf == right then return end
+      local path = repo_path(args.buf)
+      -- diff_path already names the file while show_diff's own :edit runs.
+      if not path or path == state.get_diff_path() or not is_changed_file(path) then return end
+
+      -- LSP sets the cursor right after swapping the buffer in, so read it on
+      -- the next tick.
+      vim.schedule(function()
+        if not vim.api.nvim_win_is_valid(win_id)
+          or vim.api.nvim_win_get_buf(win_id) ~= args.buf
+          or state.get_right_bufnr() ~= right then
+          return
+        end
+        local cursor = vim.api.nvim_win_get_cursor(win_id)
+        -- Hand the window back to the head buffer so show_diff reuses it.
+        if vim.api.nvim_buf_is_valid(right) then
+          vim.api.nvim_win_set_buf(win_id, right)
+        end
+        M.open(path, { cursor = cursor })
+      end)
+    end,
+  })
 end
 
 function M.goto_file()
@@ -840,6 +920,8 @@ function M.close_diff()
     end
   end
 
+  pcall(vim.api.nvim_del_augroup_by_name, "gh_review_follow_jumps")
+  right_winid = -1
   state.set_left_bufnr(-1)
   state.set_right_bufnr(-1)
   state.set_diff_path("")
