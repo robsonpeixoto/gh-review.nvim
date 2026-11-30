@@ -180,6 +180,10 @@ gV                      Toggle the reviewed state of the file in the diff
 gF                      Go to the file at the cursor line (checkout workflow
                         only, right buffer only).  Closes the diff view and
                         opens the working-tree file with full LSP support.
+
+In the checkout workflow, a jump from the right buffer that lands on another
+file in the PR -- LSP go-to-definition, references, |CTRL-O| -- opens that
+file's diff view at the target line instead of the plain file.
 q                       Close the diff view, returning to the files list.
 
 ==============================================================================

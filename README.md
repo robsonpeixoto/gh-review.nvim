@@ -162,6 +162,7 @@ Typically used by a project maintainer reviewing a contributor’s PR. The branc
 - The right/head diff buffer is editable — `:w` writes to the working tree.
 - External file changes are detected and the plugin prompts to reload.
 - `git push` pushes changes back to the PR branch (works for fork PRs too).
+- LSP jumps from the right/head diff buffer — go-to-definition, references, `<C-o>` — that land on another file in the PR open that file’s diff at the target line. Jumps to files outside the PR open the plain file.
 
 ### No-checkout workflow
 
