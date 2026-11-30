@@ -226,6 +226,10 @@ When `is_local_checkout` is true, the right buffer is set up with:
   - If changed, prompts the user to reload.
   - On reload, updates buffer content, runs `diffupdate`, and redraws.
 
+#### Following jumps (checkout workflow)
+
+The head pane is the real file with LSP attached, so go-to-definition, references, or `<C-o>` swap another file into that window, where it stays diffed against the old file’s base. `follow_jumps()` registers a global `BufWinEnter` autocmd that watches the head pane’s window. When a buffer other than the head buffer enters it, and its repo-relative path is in the PR’s changed files, the handler waits one tick — `vim.lsp.util.show_document` sets the cursor right after swapping the buffer — reads the cursor, puts the head buffer back in the window, and calls `diff.open(path, { cursor = … })`. `show_diff` then lands on that position and opens its fold with `zv`. Files outside the PR are left as a plain jump. `show_diff`’s own `:edit` is ignored because `diff_path` already names the file, and `close_diff()` deletes the autocmd, so `gF` and later jumps are left alone.
+
 #### Syntax highlighting
 
 `setup_diff_buffer()` sets `syntax=<lang>` based on the file extension, using `syntax=` instead of `filetype=` to avoid triggering FileType autocmds (which would cause LSP/linter plugins to attach). A map covers common extensions; unrecognized extensions fall through to the extension name itself.
